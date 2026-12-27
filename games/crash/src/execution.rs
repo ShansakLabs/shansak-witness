@@ -3,13 +3,13 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-pub const RULES_DESCRIPTOR: &str = "shansak-crash-v1:scale=100;rtpBps=9700;minTarget=101;maxTarget=10000000;crashCap=10000001;minWagerWei=2500000000000000;amount=u128;hmac=SHA256(seed,ASCII(SHANSAK_CRASH_V1)||headerDigest||SHA256(verifiedDrandSignature));prefix=u64be;cdf=shifted;strict=true;curveQ=1000000000000;curveBase=1000060001800;curve=lsb-square-floor-saturate;maxElapsedMs=191883;payout=floor;auto=finite-ceiling;manual=first-valid-floor;conflict=keeper-fault";
+pub const RULES_DESCRIPTOR: &str = "shansak-crash-v1.1:scale=100;rtpBps=9700;minTarget=101;maxTarget=10000000;crashCap=10000001;minWagerWei=1;amount=u128;hmac=SHA256(seed,ASCII(SHANSAK_CRASH_V1)||headerDigest||SHA256(verifiedDrandSignature));prefix=u64be;cdf=shifted;strict=true;curveQ=1000000000000;curveBase=1000060001800;curve=lsb-square-floor-saturate;maxElapsedMs=191883;payout=floor;auto=finite-ceiling;manual=first-valid-floor;conflict=keeper-fault";
 pub const SCALE: u32 = 100;
 pub const RTP_BPS: u32 = 9700;
 pub const MIN_TARGET: u32 = 101;
 pub const MAX_TARGET: u32 = 10_000_000;
 pub const CRASH_CAP: u32 = MAX_TARGET + 1;
-pub const MIN_WAGER_WEI: u128 = 2_500_000_000_000_000;
+pub const MIN_WAGER_WEI: u128 = 1;
 pub const MAX_ELAPSED_MS: u32 = 191_883;
 const Q: u128 = 1_000_000_000_000;
 // Fixed rational per-ms growth factor (approximately exp(0.00006)).

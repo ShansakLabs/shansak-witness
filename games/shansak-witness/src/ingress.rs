@@ -42,6 +42,10 @@ enum FrameRead {
 }
 
 fn read_frame(c: &mut Client, events: libc::c_short) -> FrameRead {
+    read_frame_with_limit(c, events, MAX_FRAME as usize)
+}
+
+fn read_frame_with_limit(c: &mut Client, events: libc::c_short, max_frame: usize) -> FrameRead {
     // Always drain currently readable data first. In particular, a valid
     // frame queued while the ingress thread was descheduled must not be
     // discarded merely because the incomplete-frame timer elapsed.
@@ -52,7 +56,7 @@ fn read_frame(c: &mut Client, events: libc::c_short) -> FrameRead {
                 Ok(0) => return FrameRead::Drop("closed/incomplete"),
                 Ok(n) => {
                     c.frame.extend_from_slice(&chunk[..n]);
-                    if c.frame.len() > MAX_FRAME as usize {
+                    if c.frame.len() > max_frame {
                         return FrameRead::Drop("oversized");
                     }
                     if let Some(i) = c.frame.iter().position(|&b| b == b'\n') {
@@ -96,6 +100,9 @@ fn report_drop(count: &mut u64, reason: &str) {
 /// The gateway can retry the identical signed request. No arrival time is
 /// invented for a request that could not be queued.
 pub fn run(listener: UnixListener, tx: SyncSender<Work>) -> Result<()> {
+    run_with_limit(listener, tx, MAX_FRAME as usize)
+}
+pub fn run_with_limit(listener: UnixListener, tx: SyncSender<Work>, max_frame: usize) -> Result<()> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut clients: Vec<Client> = Vec::new();
     let mut drops = Drops::default();
@@ -138,7 +145,7 @@ pub fn run(listener: UnixListener, tx: SyncSender<Work>) -> Result<()> {
         // otherwise wake the worker while more readable frames await stamps.
         let mut ready = Vec::with_capacity(clients.len());
         for (mut c, fd) in clients.drain(..).zip(fds.iter().skip(1)) {
-            match read_frame(&mut c, fd.revents) {
+            match read_frame_with_limit(&mut c, fd.revents, max_frame) {
                 FrameRead::Pending => {
                     remaining.push(c);
                     continue;

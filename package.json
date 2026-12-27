@@ -1,8 +1,8 @@
 {
-  "name": "shansak-crash-witness",
+  "name": "shansak-witness",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone timing witness and independent verification tools",
+  "description": "Standalone Crash timing and Bingo roster witness with proof verification tools",
   "engines": {
     "node": ">=22"
   },

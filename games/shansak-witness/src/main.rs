@@ -1,6 +1,7 @@
 //! Minimal, two-threaded, crash-point-blind receipt signer. The local
 //! gateway (Stage 4) forwards complete requests; no outcome or wallet RPC
 //! is available to this process. See README for the wire contract.
+mod bingo;
 mod clock;
 mod ingress;
 mod journal;
@@ -104,7 +105,18 @@ impl Config {
         ] {
             profile.extend_from_slice(&w);
         }
-        if hash(profile) != c.rules || scheme != "bls-unchained-g1-rfc9380" {
+        let current_rules = hash(&profile);
+
+        // Recognize the original V1 profile as well as the corrected V1.1.
+        let legacy_descriptor = RULES_DESCRIPTOR
+            .replace("shansak-crash-v1.1:", "shansak-crash-v1:")
+            .replace("minWagerWei=1;", "minWagerWei=2500000000000000;");
+
+        profile[0..32].copy_from_slice(&hash(&legacy_descriptor));
+        let legacy_rules = hash(&profile);
+
+        if (c.rules != current_rules && c.rules != legacy_rules)
+            || scheme != "bls-unchained-g1-rfc9380" {
             return Err("configured rule profile does not match registered rules hash".into());
         }
         if c.keeper == c.timing
@@ -211,6 +223,7 @@ fn restore(
     now: u64,
 ) -> Result<()> {
     match &record.event {
+        Event::Bingo { .. } => return Err("Bingo record in Crash journal".into()),
         Event::Admission { admission, anchor } => {
             // Old history remains hash-checked but is not retained in memory.
             let end = admission
@@ -336,6 +349,7 @@ impl Service {
             let c = &self.c;
             self.journal.scan_committed(|r| {
                 let relevant = match &r.event {
+                    Event::Bingo { .. } => return Err("Bingo record in Crash journal".into()),
                     Event::Admission { admission, .. } => {
                         parse::<32>(&admission.intent_hash)? == id
                     }
@@ -645,6 +659,8 @@ fn serve_groups(service: &mut Service, rx: Receiver<ingress::Work>) -> Result<()
     Err("ingress stopped".into())
 }
 fn run() -> Result<()> {
+    // No arguments and the historical address command remain exactly Crash.
+    if env::args().nth(1).as_deref() == Some("bingo90") { return bingo::run(); }
     let sk = key()?;
     if env::args().nth(1).as_deref() == Some("address") {
         println!("{}", hexstr(signer(&sk)));

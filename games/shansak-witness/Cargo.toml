@@ -1,9 +1,9 @@
 [package]
-name = "shansak-crash-witness"
+name = "shansak-witness"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Crash-point-blind local timing receipt service"
+description = "Shansak shared game timing and roster witness"
 
 # Opt-in instrumentation for the local latency benchmark only.
 [features]

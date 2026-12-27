@@ -16,3 +16,9 @@ PRIVATE_RESULT.json
 TRUST.json
 STATE.json
 runtime/
+ROUND.json
+BINGO_TRUST.json
+BINGO_ROUND.json
+BINGO_PRIVATE_RESULT.json
+BINGO_STATE.json
+*.journal

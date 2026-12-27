@@ -17,18 +17,18 @@ const watcher=require('../transparency/roundWatcher.cjs');
 const abi=ethers.AbiCoder.defaultAbiCoder();
 const addr=s=>'0x'+s.repeat(20), wallet=s=>new ethers.Wallet('0x'+s.repeat(32));
 const keeper=wallet('11'),player=wallet('22'),timing=wallet('33'),owner=wallet('aa');
-const profile={chainHash:'0x52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971',publicKey:'0x83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a',scheme:'bls-unchained-g1-rfc9380',genesisTime:'1692803367',periodSeconds:'3',admissionBufferMs:'1500',launchBufferMs:'2500'};
+const profile={version:'1.1',chainHash:'0x52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971',publicKey:'0x83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a',scheme:'bls-unchained-g1-rfc9380',genesisTime:'1692803367',periodSeconds:'3',admissionBufferMs:'1500',launchBufferMs:'2500'};
 const rulesHash=ethers.keccak256(abi.encode(['bytes32','bytes32','bytes32','bytes32','uint64','uint64','uint64','uint64'],[ethers.id(math.RULES_DESCRIPTOR),profile.chainHash,ethers.keccak256(profile.publicKey),ethers.id(profile.scheme),profile.genesisTime,profile.periodSeconds,profile.admissionBufferMs,profile.launchBufferMs]));
 const domain={name:'ShansakGameDispute',version:'1',chainId:421614,verifyingContract:addr('44')};
 const trust={version:'shansak-crash-trust-v1',domain,profile,rulesHash,keeper:keeper.address,timingSigner:timing.address,verifier:addr('66'),channels:addr('55')};
 const beacon={round:'34721976',randomness:'0x282694273dd4d5f631c653a9d27b9ed6132667754d869ac4bf6067a862047d47',signature:'0xaebb04bf046b79b17929bbcdd5dc76f170532565f1988746733f5bd20ed7c3477b00bf395cb423c7306414dfa9f7fdcf'};
 const hash=(d,t,v)=>ethers.TypedDataEncoder.hash(d,t,v);
 const types=(name,s)=>({[name]:s.split(',').map(f=>{const [type,name]=f.split(' ');return {name,type};})});
-async function record(alt=false){
+async function record(alt=false,activeRules=rulesHash){
  const release=(BigInt(profile.genesisTime)+(BigInt(beacon.round)-1n)*3n)*1000n;
  for(let n=0;n<1000;n++){
   const serverSeed=ethers.id(`standalone synthetic seed ${alt?'alt':'base'} ${n}`);
-  const header={roundId:beacon.round,drandRound:beacon.round,rulesHash,serverCommitment:ethers.keccak256(serverSeed),betCloseMs:String(release-1500n),flightStartMs:String(release+2500n),timingSigner:timing.address};
+  const header={roundId:beacon.round,drandRound:beacon.round,rulesHash:activeRules,serverCommitment:ethers.keccak256(serverSeed),betCloseMs:String(release-1500n),flightStartMs:String(release+2500n),timingSigner:timing.address};
   const headerHash=hash(domain,HEADER_TYPES,header),crashMultiplier=math.deriveCrash(serverSeed,headerHash,beacon.randomness);
   if(crashMultiplier<=400||crashMultiplier>10000)continue;
   return {version:'shansak-crash-round-v1',header,headerHash,headerSignature:await keeper.signTypedData(domain,HEADER_TYPES,header),status:'settled',reveal:{serverSeed,beacon:{...beacon},crashMultiplier,crashAtMs:String(BigInt(header.flightStartMs)+BigInt(math.crossingMs(crashMultiplier)))}};
@@ -87,4 +87,10 @@ async function playerProof(mode){
 }
 test('standalone individual proof: auto, manual, conflict, ACK and tampering',async()=>{
  for(const mode of ['auto','manual','conflict']){const p=await playerProof(mode);const v=verifyPlayer(trust,p);assert.equal(v.grossPayoutWei,mode==='manual'?'5000000000000000':'10000000000000000');assert.equal(v.acknowledged,true);assert.equal(verifyPlayer(trust,{...p,status:'pending_ack',userStateSignature:null}).acknowledged,false);assert.throws(()=>verifyPlayer(trust,{...p,message:{...p.message,balance:'0'}}),/Financial state mismatch/);}
+});
+
+test('current Crash trust retains verification of historical V1 rules',async()=>{
+ const legacy=math.RULES_DESCRIPTOR.replace('shansak-crash-v1.1:','shansak-crash-v1:').replace('minWagerWei=1;','minWagerWei=2500000000000000;');
+ const hash=ethers.keccak256(abi.encode(['bytes32','bytes32','bytes32','bytes32','uint64','uint64','uint64','uint64'],[ethers.id(legacy),profile.chainHash,ethers.keccak256(profile.publicKey),ethers.id(profile.scheme),profile.genesisTime,profile.periodSeconds,profile.admissionBufferMs,profile.launchBufferMs]));
+ assert.equal(verifyRound(trust,await record(false,hash)).verified,'shared_outcome');
 });

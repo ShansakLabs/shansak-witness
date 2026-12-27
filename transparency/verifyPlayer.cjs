@@ -3,7 +3,7 @@
 // JSON. Never upload an individual proof to a public watcher or repository.
 const {ethers}=require('ethers');
 const {bls12_381:bls}=require('@noble/curves/bls12-381');
-const {trustConfig,verifyRound}=require('./verifyRound.cjs');
+const {trustConfig,verifyRound,familyTrust}=require('./verifyRound.cjs');
 const math=require('./crashMath.cjs');
 const abi=ethers.AbiCoder.defaultAbiCoder();
 const fields=s=>s.split(',').map(f=>{const [type,name]=f.split(' ');return {name,type};});
@@ -36,14 +36,16 @@ function certCheck(domain,a,account,epoch){
  return {cert,from,until,id:BigInt(digest(domain,CERT,cert)),walletProof};
 }
 function verifyPlayer(trust,p){
- const c=trustConfig(trust),domain=c.domain,sd={...domain,name:'ShansakShared',verifyingContract:c.channels};
- must(p&&['pending_ack','acknowledged'].includes(p.status),'Only normal resolved player evidence is supported');
+ const c=familyTrust(trust,p?.originalIntent?.message?.rulesHash),domain=c.domain,sd={...domain,name:'ShansakShared',verifyingContract:c.channels};
+ must(p&&['pending_ack','acknowledged','recovery_offer'].includes(p.status),'Only normal resolved or cooperative player evidence is supported');
  const x=p.originalIntent,o=p.outcome,s=p.message;must(x&&o&&s,'Missing player evidence');
  const h=x.header,i=x.message,a=x.acceptance.message,base=x.baseState;
+ const cooperative=o.recoveryVersion==='shansak-crash-cooperative-v1';
+ must(cooperative?['recovery_offer','acknowledged'].includes(p.status):o.recoveryVersion===undefined&&p.status!=='recovery_offer','Wrong recovery evidence status');
  // A private resolved result can precede public round closure. This synthetic
  // transcript validates the same signed outcome, not public publication time.
- const rr={version:'shansak-crash-round-v1',header:h,headerHash:x.headerHash,headerSignature:x.headerSignature,status:'settled',reveal:{serverSeed:o.serverSeed,beacon:o.beacon,crashMultiplier:o.crashMultiplier,crashAtMs:o.crashAtMs}};
- const r=verifyRound(trust,rr),start=uint(h.flightStartMs,64),close=uint(h.betCloseMs,64),crashAt=uint(r.crashAtMs,64);
+ const rr={version:'shansak-crash-round-v1',header:h,headerHash:x.headerHash,headerSignature:x.headerSignature,status:cooperative&&!o.beacon?'missed_launch':'settled',reveal:cooperative&&!o.beacon?null:{serverSeed:o.serverSeed,beacon:o.beacon,crashMultiplier:o.crashMultiplier,crashAtMs:o.crashAtMs}};
+ const r=verifyRound(trust,rr),start=uint(h.flightStartMs,64),close=uint(h.betCloseMs,64),crashAt=r.crashAtMs===undefined?null:uint(r.crashAtMs,64);
  must(p.eventId===h.roundId&&x.eventId===h.roundId&&p.roundId===x.roundId,'Export round mismatch');
  const cert=certCheck(sd,x.authority,i.account,i.keeperEpoch),key=cert.cert.sessionKey;
  must(!eq(key,c.keeper)&&!eq(key,c.timingSigner),'Invalid player signing identity');
@@ -56,13 +58,14 @@ function verifyPlayer(trust,p){
  if(uint(base.version)>0n){const pc=certCheck(sd,prior.authority,base.account,base.keeperEpoch);must(uint(base.grantId)===pc.id&&uint(base.issuedAt)>=pc.from&&uint(base.issuedAt)<=pc.until,'Prior certificate mismatch');signed(sd,STATE,base,prior.playerSignature,pc.cert.sessionKey,'prior player');signed(sd,STATE,base,prior.keeperSignature,c.keeper,'prior keeper');priorWalletProof=pc.walletProof;}
  else must(base.grantId==='0'&&eq(base.evidenceHash,ethers.ZeroHash)&&prior.playerSignature==='0x'&&prior.keeperSignature==='0x','Invalid opening state');
  const max=math.maxGrossPayout(i.stake,x.autoTarget),stake=uint(i.stake);
- must(i.maxGrossPayout===max&&stake<=uint(base.balance),'Wager bounds mismatch');
+ must(stake>=c.minimumWagerWei&&i.maxGrossPayout===max&&stake<=uint(base.balance),'Wager bounds mismatch');
  const terms=abi.encode([TERMS,'bytes','uint128','uint32'],[h,x.headerSignature,i.stake,x.autoTarget]);
  must(eq(terms,x.terms)&&eq(ethers.keccak256(terms),i.termsHash),'Terms mismatch');
  const ih=digest(domain,INTENT,i),ah=digest(domain,ACCEPT,a),hd=r.headerHash;
  must(eq(ih,x.intentDigest)&&eq(ih,a.intentDigest)&&eq(a.playerSignatureHash,ethers.keccak256(hex(x.intentSignature,65))),'Acceptance binding mismatch');
  signed(domain,INTENT,i,x.intentSignature,key,'intent');signed(domain,ACCEPT,a,x.acceptance.signature,c.keeper,'acceptance');
  must(eq(ethers.keccak256(hex(o.clientSecret,32)),i.clientCommitment),'Client commitment mismatch');
+ must(eq(ethers.keccak256(hex(o.serverSeed,32)),i.serverCommitment),'Server commitment mismatch');
  function manual(m){const q=m.request,b=m.receipt;
   must(eq(q.intentHash,ih)&&eq(q.acceptanceHash,ah)&&eq(q.roundHeaderHash,hd)&&q.actionSeq==='1'&&Number.isInteger(q.floorMultiplier)&&q.floorMultiplier>=101&&q.floorMultiplier<=10000000,'Manual request mismatch');
   const t=uint(b.receiptTimeMs,64),seq=uint(b.logSeq,64);must(t>=start&&t<=start+194883n&&seq>0n,'Manual receipt time/sequence mismatch');
@@ -72,7 +75,34 @@ function verifyPlayer(trust,p){
   return {ms,floor:q.floorMultiplier,hash:digest(domain,REC,b),t,seq};
  }
  must(Array.isArray(o.manuals)&&o.manuals.length<=2,'Too many manual receipts');
- const mm=o.manuals.map(manual),obs=o.observation,obsTime=uint(obs.observedAtMs,64),obsSeq=uint(obs.logSeq,64);
+ const mm=o.manuals.map(manual),obs=o.observation,obsSeq=uint(obs.logSeq,64);
+ if(cooperative){
+  must(typeof o.launchReady==='boolean'&&mm.length<=1&&(!o.launchReady||!!o.beacon)&&(!mm.length||!!o.beacon),'Recovery flight evidence mismatch');
+  hex(obs.logHash,32);hex(obs.receiptHash,32);
+  const obsTime=obs.observedAtMs===null?null:uint(obs.observedAtMs,64);
+  if(obs.evidence===null)must(mm.length===0&&eq(obs.receiptHash,ethers.ZeroHash),'Recovery omitted manual receipt');
+  else{const m=manual(obs.evidence);must(mm.length===1&&eq(m.hash,mm[0].hash)&&eq(m.hash,obs.receiptHash)&&m.seq<=obsSeq&&(obsTime===null||m.t<=obsTime),'Recovery observation mismatch');}
+  if(obsTime===null)must(obs.observationSignature===null,'Invalid unsigned clock observation');
+  else signed(domain,OBS,{intentHash:ih,acceptanceHash:ah,roundHeaderHash:hd,observedAtMs:obs.observedAtMs,receiptHash:obs.receiptHash,logSeq:obs.logSeq,logHash:obs.logHash},obs.observationSignature,c.timingSigner,'recovery observation');
+  let canonical=ethers.ZeroHash,settled=null;
+  if(o.beacon){
+   settled=math.settle(i.stake,x.autoTarget,r.crashMultiplier,mm[0]?.ms,mm[0]?.floor);
+   const pt=bls.G1.ProjectivePoint.fromHex(ethers.getBytes(o.beacon.signature)).toAffine(),pad=n=>n.toString(16).padStart(128,'0');
+   const signaturePoint='0x'+pad(pt.x)+pad(pt.y);must(eq(signaturePoint,o.beacon.signaturePoint),'Beacon point mismatch');
+   const evidence=abi.encode([EVIDENCE],[{signaturePoint,manuals:o.manuals}]);
+   canonical=ethers.keccak256(abi.encode(['bytes32','bytes32','bytes32','bytes32','bytes32','bytes32','bytes32','uint32','uint32','uint256','uint8'],[RESULT,ih,ah,hd,ethers.keccak256(evidence),o.serverSeed,o.beacon.randomness,r.crashMultiplier,settled.effectiveTarget,settled.payoutWei,0]));
+  }else must(o.crashMultiplier===null&&o.crashAtMs===null,'Unverified recovery multiplier');
+  const payable=settled&&(o.launchReady||mm.length)?uint(settled.payoutWei):0n,gross=payable>stake?payable:stake,kind=gross>stake?'payout':'refund';
+  must(eq(o.canonicalResultHash,canonical)&&o.recoveryKind===kind&&o.effectiveTarget===(kind==='payout'?settled.effectiveTarget:null)&&o.wagerWei===i.stake&&uint(o.payoutWei)===gross&&gross<=uint(max),'Recovery amount mismatch');
+  const fresh=certCheck(sd,o.recoveryAuthority,i.account,i.keeperEpoch),at=uint(o.recoveryIssuedAt);
+  must(eq(fresh.cert.wallet,cert.cert.wallet)&&eq(fresh.cert.sessionKey,key)&&at>=fresh.from&&at<=fresh.until&&at*1000n>start+194883n,'Recovery authority mismatch');
+  const resultHash=ethers.keccak256(abi.encode(['bytes32','bytes32','bytes32','bytes32','bytes32','uint256','uint256','uint256','bool','bytes32','uint64','uint64','bytes32','bytes32','bytes32'],[ethers.id(o.recoveryVersion),ih,ah,hd,digest(sd,STATE,base),fresh.id,at,gross,o.launchReady,canonical,obsTime??0n,obsSeq,obs.logHash,obs.receiptHash,ethers.keccak256(obs.observationSignature??'0x')]));
+  must(eq(o.evidenceHash,resultHash)&&eq(s.evidenceHash,resultHash)&&eq(s.account,i.account)&&s.generation===i.generation&&s.version===i.version&&s.keeperEpoch===i.keeperEpoch&&uint(s.grantId)===fresh.id&&s.issuedAt===o.recoveryIssuedAt&&uint(s.balance)===uint(base.balance)-stake+gross,'Recovery financial state mismatch');
+  if(p.status==='acknowledged'){signed(sd,STATE,s,p.keeperSignature,c.keeper,'recovery keeper');signed(sd,STATE,s,p.userStateSignature,key,'recovery player');}
+  else must(p.keeperSignature===null&&p.userStateSignature===null,'Recovery offer is not an acknowledged state');
+  return {verified:p.status==='acknowledged'?'signed_cooperative_recovery':'cooperative_offer',roundId:r.roundId,intentHash:ih,resultHash,crashMultiplier:r.crashMultiplier??null,effectiveTarget:o.effectiveTarget,grossPayoutWei:String(gross),stateBalanceWei:s.balance,acknowledged:p.status==='acknowledged',walletProof:fresh.walletProof,priorWalletProof,limitations:['Cooperative recovery is a separately agreed financial state, not evidence that the flight completed or that no other arrival exists.','Historical chain authority, collateral and journal completeness require separate validation.']};
+ }
+ const obsTime=uint(obs.observedAtMs,64);must(crashAt!==null,'Missing normal crash result');
  must(obsTime>crashAt&&o.observedAtMs===obs.observedAtMs,'Observation has not closed crash boundary');
  if(obs.evidence===null){must(eq(obs.receiptHash,ethers.ZeroHash)&&mm.length===0,'Unexpected manual evidence without observed receipt');}
  else {const m=manual(obs.evidence);must(eq(m.hash,obs.receiptHash)&&m.seq<=obsSeq&&m.t<=obsTime&&mm.length>0&&eq(mm[0].hash,m.hash),'Observation receipt mismatch');}
@@ -90,5 +120,6 @@ function verifyPlayer(trust,p){
  if(p.status==='acknowledged')signed(sd,STATE,s,p.userStateSignature,key,'state player');else must(p.userStateSignature===null,'Unexpected pending ACK signature');
  return {verified:'signed_normal_settlement',roundId:r.roundId,intentHash:ih,resultHash,crashMultiplier:r.crashMultiplier,effectiveTarget:settled.effectiveTarget,grossPayoutWei:settled.payoutWei,stateBalanceWei:s.balance,acknowledged:p.status==='acknowledged',walletProof:cert.walletProof,priorWalletProof,limitations:['Historical chain collateral, registry, grant validity and smart-wallet authority are not independently established offline.','Signed Witness observation does not establish independent network-arrival time, journal completeness or publication chronology.','Terminal on-chain disputes and timeouts require separate chain evidence.']};
 }
+
 module.exports={verifyPlayer};
 if(require.main===module){try{const fs=require('node:fs');const [t,p]=process.argv.slice(2);must(t&&p,'Usage: node verifyPlayer.cjs TRUST.json PRIVATE_RESULT.json');const read=f=>{must(fs.statSync(f).size<=262144,'Oversized JSON input');return JSON.parse(fs.readFileSync(f,'utf8'));};console.log(JSON.stringify(verifyPlayer(read(t),read(p)),null,2));}catch(e){console.error('Verification failed:',e.message);process.exitCode=1;}}

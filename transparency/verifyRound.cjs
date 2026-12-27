@@ -21,9 +21,20 @@ function trustConfig(t){
  const keeper=address(t.keeper),timingSigner=address(t.timingSigner);must(!eq(keeper,timingSigner),'Shared keeper/timing signer');
  const profile={chainHash:hex(p.chainHash,32),publicKey:hex(p.publicKey,96),scheme:p.scheme,genesisTime:u64(p.genesisTime),periodSeconds:u64(p.periodSeconds),admissionBufferMs:u64(p.admissionBufferMs),launchBufferMs:u64(p.launchBufferMs)};
  must(profile.scheme==='bls-unchained-g1-rfc9380'&&profile.periodSeconds===3n&&profile.genesisTime>0n&&profile.admissionBufferMs>0n&&profile.launchBufferMs>0n,'Unsupported Quicknet rules');
- const rulesHash=ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['bytes32','bytes32','bytes32','bytes32','uint64','uint64','uint64','uint64'],[ethers.id(math.RULES_DESCRIPTOR),profile.chainHash,ethers.keccak256(profile.publicKey),ethers.id(profile.scheme),profile.genesisTime,profile.periodSeconds,profile.admissionBufferMs,profile.launchBufferMs]));
+ must(p.version===undefined||p.version==='1'||p.version==='1.1','Unsupported rules version');
+ const descriptor=p.version==='1.1'?math.RULES_DESCRIPTOR:math.RULES_DESCRIPTOR.replace('shansak-crash-v1.1:','shansak-crash-v1:').replace('minWagerWei=1;','minWagerWei=2500000000000000;');
+ const rulesHash=ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['bytes32','bytes32','bytes32','bytes32','uint64','uint64','uint64','uint64'],[ethers.id(descriptor),profile.chainHash,ethers.keccak256(profile.publicKey),ethers.id(profile.scheme),profile.genesisTime,profile.periodSeconds,profile.admissionBufferMs,profile.launchBufferMs]));
  must(eq(rulesHash,hex(t.rulesHash,32)),'Rules hash mismatch');
- return {domain,profile,rulesHash,keeper,timingSigner,verifier:address(t.verifier),channels:address(t.channels)};
+ return {domain,profile,rulesHash,keeper,timingSigner,minimumWagerWei:p.version==='1.1'?1n:2500000000000000n,verifier:address(t.verifier),channels:address(t.channels)};
+}
+function familyTrust(trust,rulesHash){
+ const base=trustConfig(trust);
+ if(eq(base.rulesHash,rulesHash))return base;
+ for(const launchBufferMs of [...new Set([trust.profile.launchBufferMs,'2500','10000'])]){
+  const candidate={...trust,profile:{...trust.profile,version:'1',launchBufferMs},rulesHash};
+  try{return trustConfig(candidate);}catch{}
+ }
+ throw Error('Unknown historical Crash rules');
 }
 function verifyHeader(c,r){
  must(r&&r.version==='shansak-crash-round-v1'&&['announced','sealed','beacon_ready','missed_launch','settled'].includes(r.status),'Unsupported proof version or status');
@@ -49,7 +60,7 @@ function verifyBeacon(c,round,b){
  return randomness;
 }
 function verifyRound(trust,proof){
- const c=trustConfig(trust),h=verifyHeader(c,proof);
+ const c=familyTrust(trust,proof?.header?.rulesHash),h=verifyHeader(c,proof);
  if(proof.reveal===null)return {roundId:String(h.round),headerHash:h.digest,verified:'commitment_only',betCloseMs:String(h.close),beaconReleaseMs:String(h.release),flightStartMs:String(h.start)};
  const r=proof.reveal;must(r&&proof.status==='settled','Reveal outside settled export');
  const seed=hex(r.serverSeed,32);must(eq(ethers.keccak256(seed),proof.header.serverCommitment),'Server seed commitment mismatch');
@@ -59,5 +70,5 @@ function verifyRound(trust,proof){
  return {roundId:String(h.round),headerHash:h.digest,verified:'shared_outcome',crashMultiplier:crash,crashAtMs:String(at),betCloseMs:String(h.close),beaconReleaseMs:String(h.release),flightStartMs:String(h.start)};
 }
 function verifyHead(trust,head){const c=trustConfig(trust),logSeq=u64(head.logSeq),logHash=hex(head.logHash,32);must(eq(ethers.verifyTypedData(c.domain,HEAD_TYPES,{logSeq,logHash},hex(head.headSignature,65)),c.timingSigner),'Invalid Witness head signature');return {logSeq:String(logSeq),logHash};}
-module.exports={trustConfig,verifyRound,verifyHead,HEADER_TYPES,HEAD_TYPES};
+module.exports={familyTrust,trustConfig,verifyRound,verifyHead,HEADER_TYPES,HEAD_TYPES};
 if(require.main===module){try{const fs=require('node:fs');const [trustFile,proofFile]=process.argv.slice(2);must(trustFile&&proofFile,'Usage: node verifyRound.cjs TRUST.json ROUND.json');const read=f=>{must(fs.statSync(f).size<=65536,'Oversized JSON input');return JSON.parse(fs.readFileSync(f,'utf8'));};console.log(JSON.stringify(verifyRound(read(trustFile),read(proofFile)),null,2));}catch(e){console.error('Verification failed:',e.message);process.exitCode=1;}}

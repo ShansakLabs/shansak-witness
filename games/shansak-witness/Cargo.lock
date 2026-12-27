@@ -303,7 +303,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shansak-crash-witness"
+name = "shansak-witness"
 version = "0.1.0"
 dependencies = [
  "fs2",

@@ -41,6 +41,7 @@ enum FrameRead {
     Drop(&'static str),
 }
 
+#[cfg(test)]
 fn read_frame(c: &mut Client, events: libc::c_short) -> FrameRead {
     read_frame_with_limit(c, events, MAX_FRAME as usize)
 }

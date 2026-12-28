@@ -1,8 +1,0 @@
-/target/
-*.sock
-*.jsonl
-*.key
-.env
-.env.*
-
-/.benchmark-tmp/

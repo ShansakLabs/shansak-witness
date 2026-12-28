@@ -10,7 +10,7 @@ import { createConnection } from 'node:net';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
-const require = createRequire(new URL('../../../backend/package.json', import.meta.url));
+const require = createRequire(new URL('../package.json', import.meta.url));
 const { ethers } = require('ethers');
 const dir = mkdtempSync(join(tmpdir(), 'shansak-witness-'));
 const socket = join(dir, 'w.sock');

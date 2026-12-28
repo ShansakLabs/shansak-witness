@@ -1,14 +1,5 @@
-//! Minimal, two-threaded, crash-point-blind receipt signer. The local
-//! gateway (Stage 4) forwards complete requests; no outcome or wallet RPC
-//! is available to this process. See README for the wire contract.
-mod bingo;
-mod clock;
-mod ingress;
-mod journal;
-mod protocol;
-use clock::{Anchor, Sample};
-use journal::{Event, Journal, Record};
-use protocol::*;
+//! Crash arrival receipt mode of the shared Witness executable.
+use crate::{clock::{Anchor, Sample}, ingress, journal::{Event, Journal, Record}, protocol::*};
 use secp256k1::SecretKey;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FRAME: u64 = 16_384;
 const GRACE_MS: u64 = 3_000;
 const RETENTION_MS: u64 = 600_000;
 const BEFORE_START: u8 = 1;
@@ -658,9 +648,7 @@ fn serve_groups(service: &mut Service, rx: Receiver<ingress::Work>) -> Result<()
     }
     Err("ingress stopped".into())
 }
-fn run() -> Result<()> {
-    // No arguments and the historical address command remain exactly Crash.
-    if env::args().nth(1).as_deref() == Some("bingo90") { return bingo::run(); }
+pub(crate) fn run() -> Result<()> {
     let sk = key()?;
     if env::args().nth(1).as_deref() == Some("address") {
         println!("{}", hexstr(signer(&sk)));
@@ -710,13 +698,6 @@ fn run() -> Result<()> {
         .map_err(|e| e.to_string())?;
     serve_groups(&mut service, rx)
 }
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("Witness: {e}");
-        std::process::exit(1);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

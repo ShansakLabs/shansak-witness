@@ -10,7 +10,7 @@ description = "Shansak shared game timing and roster witness"
 latency-profile = []
 
 [dependencies]
-shansak-crash = { path = "../crash", default-features = false }
+shansak-crash = { path = "crates/crash", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha3 = "0.10"
